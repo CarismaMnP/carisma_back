@@ -4,6 +4,9 @@ const transporter = nodemailer.createTransport({
   host: 'smtp.mailgun.org',
   port: 587,
   secure: false,
+  connectionTimeout: 10000,
+  greetingTimeout: 10000,
+  socketTimeout: 20000,
   auth: {
     user: process.env.SMTP_LOGIN,
     pass: process.env.SMTP_PASS,
@@ -26,9 +29,6 @@ function escapeHtml(value) {
  * @param {string} code - Verification code
  */
 async function sendVerificationCode(email, code) {
-  console.log("sendVerificationCode")
-  console.log(process.env.SMTP_LOGIN)
-  console.log(process.env.SMTP_PASS)
   const mailOptions = {
     from: '"CARisma M&P" <info@mailer.carismamp.com>',
     to: email,
@@ -324,7 +324,27 @@ async function sendClientMessage({ name, mail, message }) {
   }
 }
 
+async function sendShipmentTracking({email,orderId,fullName,trackingNumber,shipmentId}) {
+  const url=require('../integrations/tracking/service').trackingUrl(trackingNumber);
+  const subject=`FedEx tracking for your Carisma order #${orderId}`;
+  const result=await transporter.sendMail({
+    from:'"CARisma M&P" <info@mailer.carismamp.com>',replyTo:'info@carismamp.com',to:email,subject,
+    messageId:`<shipment-${shipmentId}@mailer.carismamp.com>`,
+    text:`Hi ${fullName||'there'},\n\nFedEx tracking is available for your Carisma order #${orderId}.\nTracking number: ${trackingNumber}\nTrack your package: ${url}\n\nTracking updates may appear after FedEx scans the package. If your order ships in multiple packages, you may receive separate tracking numbers.\n\nView your orders: https://carismamp.com/profile\nQuestions? Reply to this email or contact info@carismamp.com.\n\nCARisma M&P`,
+    html:`<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#242424;line-height:1.6;padding:24px">
+      <p style="font-size:24px;font-weight:bold">CARisma M&amp;P</p><h1 style="font-size:24px">Track your FedEx package</h1>
+      <p>Hi ${escapeHtml(fullName||'there')},</p><p>FedEx tracking is available for your Carisma order <strong>#${escapeHtml(orderId)}</strong>.</p>
+      <div style="padding:20px;background:#f5f5f2;border-radius:8px;margin:24px 0"><p style="margin:0 0 16px">Tracking number: <strong>${escapeHtml(trackingNumber)}</strong></p>
+      <a href="${escapeHtml(url)}" style="display:inline-block;padding:12px 22px;background:#242a22;color:#fff;text-decoration:none;border-radius:5px">Track on FedEx</a></div>
+      <p>Tracking updates may appear after FedEx scans the package. If your order ships in multiple packages, you may receive separate tracking numbers.</p>
+      <p>You can also find your tracking numbers in <a href="https://carismamp.com/profile">your Carisma order history</a>.</p>
+      <hr style="border:0;border-top:1px solid #ddd;margin:24px 0"><p>Questions? Reply to this email or contact <a href="mailto:info@carismamp.com">info@carismamp.com</a>.</p></div>`,
+  });
+  if(!result.accepted?.length||result.rejected?.length)throw Object.assign(Error('SMTP did not accept the recipient'),{code:'RECIPIENT_REJECTED'});
+}
+
 module.exports = {
+  sendShipmentTracking,
   sendVerificationCode,
   sendOrderConfirmation,
   sendClientRequest,

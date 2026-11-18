@@ -32,7 +32,8 @@ const start = async () => {
         // Запускать HTTP сервер только если не worker mode
         if (process.env.CRON_JOBS_ONLY !== 'true') {
             const server=app.listen(PORT, () => console.log(`Server started on ${PORT}`));
-            const stop=()=>server.close(async()=>{await sequelize.close();process.exit(0)});
+            const stopTracking=require('./integrations/tracking/worker').start();
+            const stop=()=>server.close(async()=>{await stopTracking();await sequelize.close();process.exit(0)});
             process.on('SIGINT',stop);process.on('SIGTERM',stop);
         } else {
             console.log('[Worker] Running as cron worker, HTTP server disabled');

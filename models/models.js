@@ -289,7 +289,12 @@ refundModels.RefundRequest.belongsTo(Order,{foreignKey:'orderId'});
 refundModels.RefundRequest.belongsTo(User,{foreignKey:'userId'});
 Order.hasOne(refundModels.RefundRequest,{foreignKey:'orderId'});
 
+const trackingModels=require('../integrations/tracking/models')(sequelize);
+trackingModels.OrderShipment.belongsTo(Order,{foreignKey:'orderId'});
+Order.hasMany(trackingModels.OrderShipment,{foreignKey:'orderId',as:'shipments'});
+
 module.exports = {
+  ...trackingModels,
   ...refundModels,
   ...resaleModels,
   ...carpartsModels,
