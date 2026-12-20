@@ -4,6 +4,13 @@ const sharp = require('sharp');
 const {Category, Product} = require('../models/models')
 const Op = require('sequelize').Op;
 
+// Read the current manifest for photos still awaiting object storage.
+const listingFields = ['id','name','link','images','price','count','ebayStock','ebayModel','ebayCategory','make','source','carpartsData'];
+function listingProduct(product) {
+  const { source, carpartsData, ...card } = product.get({ plain: true });
+  return card;
+}
+
 class ProductController {
   async getFilter(req, res, next) {
     try {
@@ -81,13 +88,13 @@ class ProductController {
           ['name', 'ASC'],
           ['id', 'ASC'],
         ],
-        attributes: ["id", "name", "link", "images", "price", "count", "ebayStock", "ebayModel", "ebayCategory", "make"],
+        attributes: listingFields,
         limit,
         offset,
       });
 
       const grouped = products.rows.reduce((acc, product) => {
-        const productPlain = product.get({ plain: true });
+        const productPlain = listingProduct(product);
         const categoryKey = productPlain.ebayCategory || 'uncategorized';
 
         if (!acc[categoryKey]) {
@@ -122,11 +129,11 @@ class ProductController {
       const products = await Product.findAll({
         where: { isDeleted: false, count: {[Op.gt]: 0} },
         order: [['createdAt', 'DESC']],
-        attributes: ["id", "name", "link", "images", "price", "count", "ebayStock", "ebayModel", "ebayCategory", "make"],
+        attributes: listingFields,
         limit,
       });
 
-      return res.json(products);
+      return res.json(products.map(listingProduct));
     } catch (e) {
       next(ApiError.badRequest(e.message));
     }

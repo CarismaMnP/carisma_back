@@ -11,6 +11,8 @@ module.exports = function createServer() {
         origin: '*',
         methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     }));
+    app.get('/api/public/catalog-photo/:id', require('../integrations/photos/route').photoRoute());
+    app.get('/api/public/manual-photo/:product/:id', require('../integrations/photos/route').manualPhoto);
     const generalUpload=fileUpload({});
     // Resale uploads are authenticated and size-limited by their own router.
     app.use((req,res,next)=>/^\/api\/public\/user\/resale(?:\/|$)/.test(req.path)?next():generalUpload(req,res,next));

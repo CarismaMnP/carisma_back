@@ -90,7 +90,7 @@ async function cancel(userId,id) {
 async function history(userId,rawPage) {
   const page=Math.max(1,Math.min(10000,parseInt(rawPage,10)||1)),limit=10;
   const {count,rows}=await Order.findAndCountAll({where:{userId,isIntegrationTest:false},distinct:true,
-    include:[{model:OrderShipment,as:'shipments',separate:true,where:{removedAt:null},attributes:['id','trackingNumber','createdAt'],order:[['createdAt','ASC'],['id','ASC']]},{model:RefundRequest},{model:OrderProduct,include:[{model:Product,attributes:['name','link','images','price']}]}],
+    include:[{model:OrderShipment,as:'shipments',separate:true,where:{removedAt:null},attributes:['id','trackingNumber','createdAt'],order:[['createdAt','ASC'],['id','ASC']]},{model:RefundRequest},{model:OrderProduct,include:[{model:Product,attributes:['name','link','images','price','source','carpartsData']}]}],
     order:[['createdAt','DESC'],['id','DESC']],limit,offset:(page-1)*limit});
   return {rows:rows.map(x=>summary(x)),count,page};
 }

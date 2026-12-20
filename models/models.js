@@ -54,7 +54,7 @@ const Product = sequelize.define('product', {
   name: { type: DataTypes.STRING, unique: false, allowNull: false, defaultValue: '' },
   description: { type: DataTypes.TEXT, unique: false, allowNull: false, defaultValue: '' },
   link: { type: DataTypes.STRING, unique: true, allowNull: false, defaultValue: '' },
-  images: { type: DataTypes.JSON, unique: false, allowNull: false },
+  images: { type: DataTypes.JSON, unique: false, allowNull: false, get: require('../integrations/photos/urls').productImages },
   price: { type: DataTypes.FLOAT, unique: false, allowNull: false, defaultValue: 0 },
   old_price: { type: DataTypes.FLOAT, unique: false, allowNull: false, defaultValue: 0 },
   // categoryId: { type: DataTypes.INTEGER, unique: false, allowNull: true },
