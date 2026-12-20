@@ -6,6 +6,10 @@ NODE_ENV=production npx sequelize-cli db:migrate --env production
 if pm2 describe carisma_carparts_bootstrap >/dev/null 2>&1; then
   pm2 delete carisma_carparts_bootstrap
 fi
+# Retire the emergency disk preloader on hosts upgraded from the outage build.
+if pm2 describe carisma_photos >/dev/null 2>&1; then
+  pm2 delete carisma_photos
+fi
 pm2 startOrReload ecosystem.config.cjs --update-env
 pm2 save
 for attempt in {1..20}; do

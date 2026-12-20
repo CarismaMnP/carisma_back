@@ -20,15 +20,5 @@ module.exports = {
       kill_timeout: 210000,
       restart_delay: 5000,
     },
-    {
-      name: 'carisma_photos',
-      script: 'integrations/photos/worker.js',
-      cwd: __dirname,
-      watch: false,
-      env: { NODE_ENV: 'production' },
-      max_memory_restart: '600M',
-      kill_timeout: 45000,
-      restart_delay: 10000,
-    },
   ],
 };

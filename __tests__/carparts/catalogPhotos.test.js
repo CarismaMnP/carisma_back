@@ -1,6 +1,3 @@
-const fs = require('node:fs/promises');
-const os = require('node:os');
-const path = require('node:path');
 const sharp = require('sharp');
 const request = require('supertest');
 const express = require('express');
@@ -12,11 +9,11 @@ jest.mock('../../db', () => ({
 }));
 const { bridge } = require('../../integrations/carparts/transport');
 const { hash } = require('../../integrations/carparts/normalize');
-const { productImages, r2 } = require('../../integrations/photos/urls');
-const { photoCache } = require('../../integrations/photos/cache');
+const { productImages, uploads } = require('../../integrations/photos/urls');
+const { storage, R2_ORIGIN } = require('../../integrations/photos/availability');
 const { queue, photoRoute, manualPhoto } = require('../../integrations/photos/route');
-const { originalPhotos, storedPhoto } = require('../../integrations/photos/source');
-const { s3, sequelize } = require('../../db');
+const { originalPhotos } = require('../../integrations/photos/source');
+const { sequelize } = require('../../db');
 const a = 'a'.repeat(64),
   b = 'b'.repeat(64);
 const origin = 'https://api.example.org';
@@ -46,16 +43,68 @@ test('uses current ordered public photos even when R2 is pending; leaves receipt
   p.images = ['https://original.test/1.jpg'];
   expect(images(p)).toEqual(p.images);
 });
-test('retains unrelated manual uploads and handles only exact migrated keys', async () => {
-  const p = { source: 'manual', images: ['https://example.test/a.jpg', r2 + '1/' + a + '.jpg'] };
-  expect(images(p)).toEqual([p.images[0], origin + '/api/public/manual-photo/1/' + a]);
-  const app = express().get('/:product/:id', manualPhoto);
-  await request(app).get('/123/invalid').expect(404);
-  expect(sequelize.query).not.toHaveBeenCalled();
-  sequelize.query.mockResolvedValueOnce([[]]);
+const photo = id =>
+  R2_ORIGIN + '/carparts/9032/A49995C3-0A5F-473F-816F-12DE3D12F571/' + id + '.jpg';
+test('uses published R2 links without reconstructing legacy keys or routing through the API', () => {
+  const p = {
+    source: 'carparts',
+    images: [photo(a), photo('c'.repeat(64))],
+    imagesHash: hash([a, b]),
+    carpartsData: { photos: [{ id: a }, { id: b }] },
+  };
+  expect(images(p)).toEqual(p.images);
+  p.imagesHash = hash([a, 'c'.repeat(64)]);
+  expect(images(p)).toEqual([photo(a), origin + '/api/public/catalog-photo/' + b]);
+  p.images = [photo(a)];
+  expect(images(p)).toEqual([photo(a), origin + '/api/public/catalog-photo/' + b]);
+});
+test('a confirmed outage and recovery switch only Checkmate traffic; probe never downloads an image', async () => {
+  const p = { source: 'carparts', images: [photo(a)], carpartsData: { photos: [{ id: a }] } };
+  const manual = { source: 'manual', images: [uploads + 'abc'] };
+  const probe = jest
+    .spyOn(global, 'fetch')
+    .mockResolvedValueOnce({ status: 404, ok: false })
+    .mockResolvedValueOnce({ status: 403, ok: false })
+    .mockResolvedValueOnce({ status: 200, ok: true });
+  await storage.check('https://example.org/arbitrary');
+  expect(probe).not.toHaveBeenCalled();
+  await storage.check(photo(a));
+  expect(images(p)).toEqual(p.images);
+  expect(probe).toHaveBeenCalledWith(
+    photo(a),
+    expect.objectContaining({ method: 'HEAD', redirect: 'error' }),
+  );
+  await storage.check(photo(a));
+  expect(images(p)).toEqual([origin + '/api/public/catalog-photo/' + a]);
+  expect(images(manual)).toEqual(manual.images);
+  await storage.check(photo(a));
+  expect(images(p)).toEqual(p.images);
+});
+test('manual listings keep their direct originals; old paths redirect only for matching records', async () => {
+  const id = '00000000-1111-2222-3333-444444444444';
+  const p = {
+    source: 'manual',
+    images: [uploads + 'migrated-manual/1/' + a + '.jpg', uploads + id],
+  };
+  expect(images(p)).toEqual(p.images);
+  const app = express().get('/manual/:product/:id', manualPhoto).get('/upload/:id', manualPhoto);
+  await request(app).get('/manual/1/invalid').expect(404);
   await request(app)
-    .get('/123/' + a)
+    .get('/upload/' + a)
     .expect(404);
+  expect(sequelize.query).not.toHaveBeenCalled();
+  sequelize.query.mockResolvedValueOnce([[]]).mockResolvedValue([[{ ok: 1 }]]);
+  await request(app)
+    .get('/manual/1/' + a)
+    .expect(404);
+  await request(app)
+    .get('/manual/1/' + a)
+    .expect('location', p.images[0])
+    .expect(302);
+  await request(app)
+    .get('/upload/' + id)
+    .expect('location', p.images[1])
+    .expect(302);
 });
 test('validates original photo ids and bytes; only uses the read-only bridge', async () => {
   const bytes = await sharp({ create: { width: 10, height: 20, channels: 3, background: 'red' } })
@@ -77,29 +126,6 @@ test('validates original photo ids and bytes; only uses the read-only bridge', a
   expect([...result.keys()]).toEqual([a]);
   expect((await sharp(result.get(a)).metadata()).format).toBe('jpeg');
 });
-test('uses only published object keys and rejects mismatched object bytes', async () => {
-  const guid = 'A49995C3-0A5F-473F-816F-12DE3D12F571';
-  const data = Buffer.from([255, 216, 1, 2]);
-  const row = {
-    bytes: data.length,
-    sha256: hash(data),
-    guid,
-    url: 'https://example.org/private/file',
-  };
-  expect(await storedPhoto(row)).toBeNull();
-  expect(s3.send).not.toHaveBeenCalled();
-  row.url = 'https://example.org/carparts/9032/' + guid + '/' + a + '.jpg';
-  s3.send.mockResolvedValue({
-    Body: { transformToByteArray: async () => data },
-    ContentLength: data.length,
-  });
-  expect(await storedPhoto(row)).toEqual(data);
-  expect(await storedPhoto({ ...row, sha256: b })).toBeNull();
-  s3.send.mockRejectedValueOnce(Object.assign(Error(), { $metadata: { httpStatusCode: 403 } }));
-  expect(await storedPhoto(row)).toBeNull();
-  expect(await storedPhoto(row)).toBeNull();
-  expect(s3.send).toHaveBeenCalledTimes(3);
-});
 test('coalesces overlapping requests and recovers after a failed batch', async () => {
   const f = jest
     .fn()
@@ -114,82 +140,35 @@ test('coalesces overlapping requests and recovers after a failed batch', async (
   expect(f).toHaveBeenCalledTimes(1);
   expect(await get({ id: a })).toBe('ok');
 });
-test('rejects unknown keys before disk access; keeps covers and respects free space', async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'photos-'));
-  const disk = photoCache(dir);
-  try {
-    jest.spyOn(fs, 'statfs').mockResolvedValue({ bavail: 40, bsize: 1024 ** 3 });
-    const data = Buffer.from([255, 216, 3, 4]);
-    expect(() => disk.filename('../secret')).toThrow();
-    for (const id of [a, b]) await disk.save(id, data);
-    await disk.prune(new Set([a]), 4);
-    expect(await disk.has(b)).toBe(false);
-    fs.statfs.mockResolvedValue({ bavail: 5, bsize: 1024 ** 3 });
-    expect(await disk.save(b, data)).toBe(false);
-    const find = jest
-      .fn()
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ id: a }])
-      .mockResolvedValue([{ id: b }]);
-    const load = jest.fn().mockResolvedValueOnce(data).mockResolvedValueOnce(null);
-    const app = express().get('/:id', photoRoute({ find, disk, request: load }));
-    await request(app).get('/invalid').expect(404);
-    expect(find).not.toHaveBeenCalled();
-    await request(app)
-      .get('/' + a)
-      .expect(404);
-    const hit = await request(app)
-      .get('/' + a)
-      .expect(200)
-      .expect('Content-Type', 'image/jpeg');
-    expect(hit.body).toEqual(data);
-    expect(load).not.toHaveBeenCalled();
-    const cold = await request(app)
-      .get('/' + b)
-      .expect(200);
-    expect(cold.body).toEqual(data);
-    await request(app)
-      .get('/' + b)
-      .expect(503)
-      .expect('Cache-Control', 'no-store');
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('manual UUID uploads require an active reference, return a non-cacheable notice and recover', async () => {
-  const { uploads } = require('../../integrations/photos/urls');
-  const { uploadPhoto } = require('../../integrations/photos/uploads');
-  const { cache } = require('../../integrations/photos/cache');
-  const id = '00000000-1111-2222-3333-444444444444';
-  expect(images({ source: 'manual', images: [uploads + id] })).toEqual([
-    origin + '/api/public/upload-photo/' + id,
-  ]);
-  const app = express().get('/:id', uploadPhoto);
-  jest.spyOn(cache, 'has').mockResolvedValue(false);
-  jest.spyOn(cache, 'save').mockResolvedValue(true);
-  sequelize.query.mockResolvedValueOnce([[]]).mockResolvedValue([[{ ok: 1 }]]);
+test('old catalog paths redirect to R2 and read only pending public originals without caching', async () => {
+  const find = jest
+    .fn()
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([{ id: a, url: photo(a) }])
+    .mockResolvedValueOnce([{ id: b, url: null }])
+    .mockResolvedValueOnce([{ id: b, url: 'https://example.org/file.jpg' }]);
+  const jpeg = Buffer.from([255, 216, 3, 4]);
+  const load = jest.fn().mockResolvedValueOnce(jpeg).mockResolvedValueOnce(null);
+  const app = express().get('/:id', photoRoute({ find, request: load }));
+  await request(app).get('/invalid').expect(404);
+  expect(find).not.toHaveBeenCalled();
   await request(app)
-    .get('/' + id)
+    .get('/' + a)
     .expect(404);
-  expect(s3.send).not.toHaveBeenCalled();
-  s3.send.mockRejectedValueOnce(Object.assign(Error(), { $metadata: { httpStatusCode: 403 } }));
   await request(app)
-    .get('/' + id)
+    .get('/' + a)
+    .expect('Location', photo(a))
     .expect('Cache-Control', 'no-store')
-    .expect('X-Photo-Status', 'temporarily-unavailable');
-  const bytes = await sharp({ create: { width: 10, height: 20, channels: 3, background: 'blue' } })
-    .png()
-    .toBuffer();
-  s3.send.mockResolvedValueOnce({
-    Body: { transformToByteArray: async () => bytes },
-    ContentLength: bytes.length,
-  });
-  jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 61000);
+    .expect(302);
+  expect(load).not.toHaveBeenCalled();
   const response = await request(app)
-    .get('/' + id)
-    .expect(200)
-    .expect('Content-Type', 'image/jpeg');
-  expect((await sharp(response.body).metadata()).format).toBe('jpeg');
-  expect(cache.save).toHaveBeenCalledTimes(1);
+    .get('/' + b)
+    .expect('Content-Type', 'image/jpeg')
+    .expect('Cache-Control', 'no-store')
+    .expect(200);
+  expect(response.body).toEqual(jpeg);
+  await request(app)
+    .get('/' + b)
+    .expect(503)
+    .expect('Cache-Control', 'no-store');
 });

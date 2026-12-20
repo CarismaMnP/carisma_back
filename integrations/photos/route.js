@@ -1,6 +1,7 @@
-const { PHOTO_ID, r2 } = require('./urls');
-const { cache } = require('./cache');
-const { lookup, loadBatch } = require('./source');
+const { PHOTO_ID, UPLOAD_ID, uploads } = require('./urls');
+const { isCatalogUrl, storage } = require('./availability');
+const { lookup, originalPhotos } = require('./source');
+const { sequelize } = require('../../db');
 
 // Deduplicate simultaneous requests and group nearby gallery/cover misses.
 // Keep SSH capacity for stock checks and paid orders. Don't queue stale work.
@@ -39,60 +40,46 @@ function queue(load, { lanes = 2, size = 8, delay = 80 } = {}) {
   };
 }
 
-function photoRoute({ find = lookup, disk = cache, request = queue(loadBatch) } = {}) {
+function photoRoute({ find = lookup, request = queue(originalPhotos) } = {}) {
   return async (req, res) => {
+    res.set('Cache-Control', 'no-store');
     const { id } = req.params;
-    const unavailable = () =>
-      res.set({ 'Cache-Control': 'no-store', 'Retry-After': '5' }).status(503).end();
+    if (!PHOTO_ID.test(id)) return res.status(404).end();
     try {
-      if (!PHOTO_ID.test(id)) return res.status(404).end();
       const [row] = await find([id]);
       if (!row) return res.status(404).end();
-      let bytes;
-      if (!(await disk.has(id))) {
-        bytes = await request(row);
-        if (!bytes) return unavailable();
-      }
+      // Existing tabs and saved carts can still contain the emergency URL.
+      if (!storage.isDenied() && isCatalogUrl(row.url)) return res.redirect(302, row.url);
+      const bytes = await request(row);
       if (res.destroyed) return;
-      res.set({
-        'Content-Type': 'image/jpeg',
-        'X-Content-Type-Options': 'nosniff',
-        'Cache-Control': 'public, max-age=86400, stale-while-revalidate=3600',
-      });
-      if (bytes) return res.send(bytes);
-      res.sendFile(disk.filename(id), { dotfiles: 'allow', cacheControl: false }, err => {
-        if (err && !res.headersSent && !res.destroyed) unavailable();
-      });
+      if (bytes) return res.set('X-Content-Type-Options', 'nosniff').type('image/jpeg').send(bytes);
     } catch (e) {
       console.warn('[photos] Catalog read failed', e.name);
-      if (!res.headersSent && !res.destroyed) unavailable();
     }
+    res.set('Retry-After', '5').status(503).end();
   };
 }
-// The hand-imported albums have no Checkmate identity. Serve the verified
-// migration copies only for matching product references.
+
+// Preserve both formats of manual photo links for previously loaded pages.
 async function manualPhoto(req, res) {
   const { product, id } = req.params;
-  if (!/^\d{1,9}$/.test(product) || !PHOTO_ID.test(id)) return res.status(404).end();
-  const url = r2 + product + '/' + id + '.jpg';
+  res.set('Cache-Control', 'no-store');
+  let url;
+  if (product !== undefined && /^\d{1,9}$/.test(product) && PHOTO_ID.test(id)) {
+    url = uploads + 'migrated-manual/' + product + '/' + id + '.jpg';
+  } else if (product === undefined && UPLOAD_ID.test(id)) {
+    url = uploads + id;
+  } else return res.status(404).end();
   try {
-    const [rows] = await require('../../db').sequelize.query(
-      `SELECT 1 FROM products WHERE id=$1 AND NOT "isDeleted" AND source='manual'
-        AND images::jsonb @> jsonb_build_array($2::text)`,
-      { bind: [product, url] },
+    const [rows] = await sequelize.query(
+      `SELECT 1 FROM products WHERE source='manual' AND NOT "isDeleted"
+        AND ($1::integer IS NULL OR id=$1) AND images::jsonb @> jsonb_build_array($2::text) LIMIT 1`,
+      { bind: [product || null, url] },
     );
     if (!rows.length) return res.status(404).end();
-    const root = require('node:path').join(
-      require('node:os').homedir(),
-      '.local',
-      'share',
-      'carisma-manual-photos',
-    );
-    res.sendFile(id + '.jpg', { root, maxAge: '1d' }, err => {
-      if (err && !res.headersSent && !res.destroyed) res.redirect(302, url);
-    });
+    return res.redirect(302, url);
   } catch {
-    res.status(503).end();
+    return res.status(503).end();
   }
 }
 module.exports = { queue, photoRoute, manualPhoto };

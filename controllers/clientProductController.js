@@ -5,9 +5,9 @@ const {Category, Product} = require('../models/models')
 const Op = require('sequelize').Op;
 
 // Read the current manifest for photos still awaiting object storage.
-const listingFields = ['id','name','link','images','price','count','ebayStock','ebayModel','ebayCategory','make','source','carpartsData'];
+const listingFields = ['id','name','link','images','price','count','ebayStock','ebayModel','ebayCategory','make','source','carpartsData','imagesHash'];
 function listingProduct(product) {
-  const { source, carpartsData, ...card } = product.get({ plain: true });
+  const { source, carpartsData, imagesHash, ...card } = product.get({ plain: true });
   return card;
 }
 
