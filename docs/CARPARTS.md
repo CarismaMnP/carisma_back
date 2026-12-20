@@ -57,3 +57,11 @@ Before cutover, create and verify a database backup. Migrations are additive; ro
 The October 2026 additive migration fills blank account names from the latest confirmed/completed/refunded order with the same normalized email and user ID. Existing names are preserved. Future verified payment confirmations perform the same blank-only fill atomically.
 
 Admin `/product` supports `active`, `inactive` (independent boolean strings), `minPrice`, `maxPrice`, exact `make`/`model`, `source`, case-insensitive literal `search` (name/tag/GUID/ID), `sort` (`newest`, `price_asc`, `price_desc`, `name`), `page`, and `limit` (1–100). Defaults: active, 25/page. Both status flags enable all rows; neither returns none. Inactive includes hidden and sold stock. Counts reflect all other filters. `/product/filters` returns makes and their models, including unavailable inventory. Only the protected admin router exposes these views.
+
+## Storefront photo recovery
+
+The production API uses `CATALOG_PHOTO_ORIGIN` for customer-facing image URLs. Catalog sync continues to keep original storage receipts and to retry pending uploads. The storefront uses the current ordered public photo manifest even before a new listing has a storage receipt. Each photo request checks its published product association in PostgreSQL before reading the cache. Misses try the verified R2 object, then batch the existing read-only Checkmate images action. This never changes the inventory, image manifest or upload status.
+
+PM2 service `carisma_photos` preloads covers, checks manual uploads and periodically removes old cached JPEGs under `~/.cache/carisma-photos-v1` (14 GiB target, 14 GiB free-space reserve). The API and worker share a service user. The manual albums imported at cutover have separately verified copies in `~/.local/share/carisma-manual-photos`. Preserve these copies when moving servers. Original UUID uploads have no Checkmate fallback. During an outage uncached UUID images show a temporary, non-cacheable notice and retry when storage is back.
+
+Check the photos returned by `/api/public/product/fresh`, `/api/public/product?limit=1` and an individual product. Verify successful JPEG decoding and check that the database image backlog drains after R2 becomes available. A working storefront alone does not establish that object storage is healthy.

@@ -156,3 +156,40 @@ test('rejects unknown keys before disk access; keeps covers and respects free sp
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('manual UUID uploads require an active reference, return a non-cacheable notice and recover', async () => {
+  const { uploads } = require('../../integrations/photos/urls');
+  const { uploadPhoto } = require('../../integrations/photos/uploads');
+  const { cache } = require('../../integrations/photos/cache');
+  const id = '00000000-1111-2222-3333-444444444444';
+  expect(images({ source: 'manual', images: [uploads + id] })).toEqual([
+    origin + '/api/public/upload-photo/' + id,
+  ]);
+  const app = express().get('/:id', uploadPhoto);
+  jest.spyOn(cache, 'has').mockResolvedValue(false);
+  jest.spyOn(cache, 'save').mockResolvedValue(true);
+  sequelize.query.mockResolvedValueOnce([[]]).mockResolvedValue([[{ ok: 1 }]]);
+  await request(app)
+    .get('/' + id)
+    .expect(404);
+  expect(s3.send).not.toHaveBeenCalled();
+  s3.send.mockRejectedValueOnce(Object.assign(Error(), { $metadata: { httpStatusCode: 403 } }));
+  await request(app)
+    .get('/' + id)
+    .expect('Cache-Control', 'no-store')
+    .expect('X-Photo-Status', 'temporarily-unavailable');
+  const bytes = await sharp({ create: { width: 10, height: 20, channels: 3, background: 'blue' } })
+    .png()
+    .toBuffer();
+  s3.send.mockResolvedValueOnce({
+    Body: { transformToByteArray: async () => bytes },
+    ContentLength: bytes.length,
+  });
+  jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 61000);
+  const response = await request(app)
+    .get('/' + id)
+    .expect(200)
+    .expect('Content-Type', 'image/jpeg');
+  expect((await sharp(response.body).metadata()).format).toBe('jpeg');
+  expect(cache.save).toHaveBeenCalledTimes(1);
+});

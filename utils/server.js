@@ -13,6 +13,7 @@ module.exports = function createServer() {
     }));
     app.get('/api/public/catalog-photo/:id', require('../integrations/photos/route').photoRoute());
     app.get('/api/public/manual-photo/:product/:id', require('../integrations/photos/route').manualPhoto);
+    app.get('/api/public/upload-photo/:id', require('../integrations/photos/uploads').uploadPhoto);
     const generalUpload=fileUpload({});
     // Resale uploads are authenticated and size-limited by their own router.
     app.use((req,res,next)=>/^\/api\/public\/user\/resale(?:\/|$)/.test(req.path)?next():generalUpload(req,res,next));

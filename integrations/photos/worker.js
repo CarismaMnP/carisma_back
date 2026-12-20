@@ -2,6 +2,7 @@ const { sequelize } = require('../../db');
 const { lookup, loadBatch } = require('./source');
 const { cache } = require('./cache');
 const { PHOTO_ID } = require('./urls');
+const { warmUploads } = require('./uploads');
 const { setTimeout: sleep } = require('node:timers/promises');
 
 // One background lane for public covers only. Gallery images are read on demand.
@@ -9,6 +10,7 @@ let stopping = false;
 let nextPrune = 0;
 const cooldown = new Map();
 async function warm() {
+  await warmUploads(() => stopping).catch(() => console.warn('[photos] Manual warmup failed'));
   const [rows] = await sequelize.query(`
     SELECT "carpartsData"->'photos'->0->>'id' AS id
     FROM products WHERE source='carparts' AND count>0 AND NOT "isDeleted"
